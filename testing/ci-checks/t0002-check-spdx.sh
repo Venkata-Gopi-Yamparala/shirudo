@@ -154,6 +154,110 @@ test_expect_success 'only a file carried from another project keeps its upstream
 	grep -q "^testing/coccinelle/other.cocci: licence expression .(GPL-2.0-only OR BSD-2-Clause). is neither" "$W/err"
 '
 
+P=$W/parent
+repo "$P"
+put "$P/pkg/p.bpf.c" '// SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause' \
+	'#include "../include/shared.h"'
+put "$P/include/shared.h" '/* SPDX-License-Identifier: BSD-2-Clause */'
+
+test_expect_success 'parent paths name the tracked header' '
+	! check "$P" &&
+	grep -q "^include/shared.h: compiled into a BPF object (included from pkg/p.bpf.c)" "$W/err" &&
+	grep -q "^1 SPDX problems" "$W/err"
+'
+
+P=$W/file-link
+repo "$P"
+put "$P/pkg/p.bpf.c" '// SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause' \
+	'#include "link.h"'
+put "$P/include/shared.h" '/* SPDX-License-Identifier: BSD-2-Clause */'
+ln -s ../include/shared.h "$P/pkg/link.h"
+
+test_expect_success 'a header symlink checks its tracked target' '
+	! check "$P" &&
+	grep -q "^include/shared.h: compiled into a BPF object (included from pkg/p.bpf.c)" "$W/err" &&
+	grep -q "^1 SPDX problems" "$W/err"
+'
+
+P=$W/directory-link
+repo "$P"
+put "$P/pkg/p.bpf.c" '// SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause' \
+	'#include "alias/../shared.h"'
+put "$P/include/shared.h" '/* SPDX-License-Identifier: BSD-2-Clause */'
+put "$P/pkg/shared.h" '/* SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause */'
+mkdir -p "$P/include/sub"
+ln -s ../include/sub "$P/pkg/alias"
+
+test_expect_success 'parent paths follow a directory symlink before climbing' '
+	! check "$P" &&
+	grep -q "^include/shared.h: compiled into a BPF object (included from pkg/p.bpf.c)" "$W/err" &&
+	grep -q "^1 SPDX problems" "$W/err"
+'
+
+P=$W/cycle
+repo "$P"
+put "$P/p.bpf.c" '// SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause' \
+	'#include "a.h"' '#include "alias.h"'
+put "$P/a.h" '/* SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause */' \
+	'#include "b.h"'
+put "$P/b.h" '/* SPDX-License-Identifier: BSD-2-Clause */' '#include "a.h"'
+ln -s b.h "$P/alias.h"
+
+test_expect_success 'a cycle and two paths to one header check it once' '
+	! check "$P" &&
+	test "$(grep -c "^b.h: compiled into a BPF object" "$W/err")" -eq 1 &&
+	grep -q "^1 SPDX problems" "$W/err"
+'
+
+P=$W/untracked-first
+repo "$P"
+put "$P/pkg/p.bpf.c" '// SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause' \
+	'#include "common.h"'
+put "$P/bpf/lib/common.h" '/* SPDX-License-Identifier: BSD-2-Clause */'
+(cd "$P" && git add -A)
+put "$P/pkg/common.h" '/* SPDX-License-Identifier: BSD-2-Clause */'
+
+test_expect_success 'an untracked first header prevents a fallback search' '
+	(cd "$P" && sh "$S") >"$W/out" 2>"$W/err" &&
+	grep -q "^SPDX: 2 files checked" "$W/out"
+'
+
+P=$W/outside-first
+repo "$P"
+put "$P/pkg/p.bpf.c" '// SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause' \
+	'#include "common.h"'
+put "$P/bpf/lib/common.h" '/* SPDX-License-Identifier: BSD-2-Clause */'
+put "$P-other/common.h" '/* SPDX-License-Identifier: BSD-2-Clause */'
+ln -s "$P-other/common.h" "$P/pkg/common.h"
+
+test_expect_success 'an outside first header prevents a fallback search' '
+	check "$P" &&
+	grep -q "^SPDX: 2 files checked" "$W/out"
+'
+
+P=$W/missing
+repo "$P"
+put "$P/p.bpf.c" '// SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause' \
+	'#include "missing.h"'
+
+test_expect_success 'a missing header is left to the build' '
+	check "$P" &&
+	grep -q "^SPDX: 1 files checked" "$W/out"
+'
+
+P="$W/physical root"
+repo "$P"
+put "$P/p.bpf.c" '// SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause' \
+	'#include "shared.h"'
+put "$P/shared.h" '/* SPDX-License-Identifier: BSD-2-Clause */'
+ln -s "$P" "$W/checkout-link"
+
+test_expect_success 'a symlink to a checkout resolves its physical root' '
+	! check "$W/checkout-link" &&
+	grep -q "^shared.h: compiled into a BPF object (included from p.bpf.c)" "$W/err" &&
+	grep -q "^1 SPDX problems" "$W/err"
+'
+
 test_expect_success 'the tree passes' '
 	(cd "$ROOT" && sh "$S") >"$W/out" 2>"$W/err" &&
 	grep -q "^SPDX: [0-9]* files checked" "$W/out"
